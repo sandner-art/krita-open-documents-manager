@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=open_documents_manager
+X-Python-2-Compatible=false
+X-Krita-Manual=Manual.html
+Name=Open Documents Manager
+Comment=Docker listing all open documents with thumbnails, hover preview, color marks, quick switching, sessions and batch save/close.
