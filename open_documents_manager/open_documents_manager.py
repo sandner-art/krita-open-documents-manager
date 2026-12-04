@@ -295,6 +295,13 @@ class OpenDocumentsDocker(DockWidget):
             OpenDocumentsDocker._nav_owner = self
             self._set_nav_filter(self._nav_enabled)
 
+        # Floating-window guard: Qt sometimes throws a floating docker to
+        # the screen center (and leaves it unresponsive) after the main
+        # window was minimized. Remember the good position and put it back.
+        self._float_geom = None
+        self._main = None
+        self._guard_until = 0.0
+
         self._update_layout()
         self._schedule_refresh()
 
@@ -462,6 +469,7 @@ class OpenDocumentsDocker(DockWidget):
 
     def canvasChanged(self, canvas):
         # Called by Krita whenever the active view changes.
+        self._hook_main()
         self._schedule_refresh()
 
     def _poll(self):
@@ -664,9 +672,74 @@ class OpenDocumentsDocker(DockWidget):
         self._hover_key = None
         self._preview.hide()
 
+    # ------------------------------------------------- floating-window guard
+
+    def _hook_main(self):
+        """Watch Krita's main window for minimize/restore."""
+        if self._main is not None:
+            return
+        parent = self.parentWidget()
+        main = parent.window() if parent is not None else None
+        if main is None or main is self:
+            return
+        self._main = main
+        main.installEventFilter(self)
+
+    def _main_minimized(self):
+        try:
+            return self._main is not None and self._main.isMinimized()
+        except Exception:
+            return False
+
+    def _remember_geometry(self):
+        if (self.isFloating() and self.isVisible()
+                and not self._main_minimized()
+                and time.monotonic() > self._guard_until):
+            self._float_geom = self.geometry()
+
+    def _restore_geometry(self, repair=False):
+        """Put the floating window back where it was. With repair=True it
+        is also re-shown, which resets a window that stopped responding."""
+        if not self.isFloating():
+            return
+        if not repair and not self.isVisible():
+            return  # hidden on purpose (e.g. canvas-only mode)
+        geom = self._float_geom
+        if not repair and (geom is None or self.geometry() == geom):
+            return
+        self._guard_until = time.monotonic() + 1.0
+        self._hide_preview()
+        self.hide()
+        if geom is not None:
+            self.setGeometry(geom)
+        self.show()
+        self.raise_()
+
+    def _main_restored(self):
+        self._guard_until = time.monotonic() + 2.0
+        QTimer.singleShot(400, self._restore_geometry)
+        QTimer.singleShot(1500, self._restore_geometry)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._remember_geometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._remember_geometry()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._hook_main()
+
     def eventFilter(self, obj, event):
         try:
             et = event.type()
+            if (obj is self._main and obj is not None
+                    and et == QEvent.Type.WindowStateChange):
+                if not self._main_minimized():
+                    self._main_restored()
+                return False
             if (et == QEvent.Type.MouseButtonPress
                     or et == QEvent.Type.MouseButtonRelease):
                 if (self._nav_enabled
@@ -820,6 +893,12 @@ class OpenDocumentsDocker(DockWidget):
                 lambda checked=False, n=name: self._session_delete(n))
 
         menu.addSeparator()
+        action = menu.addAction("Fix floating window (restore position)")
+        action.setToolTip("Use when the floating window jumped to the "
+                          "center or stopped responding")
+        action.setEnabled(self.isFloating())
+        action.triggered.connect(
+            lambda checked=False: self._restore_geometry(repair=True))
         action = menu.addAction(
             "Mouse back/forward buttons switch documents")
         action.setCheckable(True)
